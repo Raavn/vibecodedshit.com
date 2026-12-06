@@ -6,10 +6,17 @@ Tier 1 fix runner. For every paid lead (`paidAt` set in `GET /api/ai/leads`) tha
 npm --prefix health ci
 npm --prefix fixer ci
 npm --prefix fixer run fix -- --dry-run --lead <id>
+npm --prefix fixer run fix -- --open <dry-run folder>
 npm --prefix fixer run fix
 ```
 
 Flags: `--dry-run` writes the diffs, PR bodies and a report to `FIXER_DRY_RUN_DIR` (default `~/.cache/vcs-fixer/dry-run`), opens no pull request and writes nothing back. `--lead <id>` runs one lead.
+
+## Step by step
+
+1. `--dry-run --lead <id>` prints the folder it wrote: one `.diff` and one `.md` per change that passed the gate, plus `report.json` and `report.md`.
+2. Review the folder. Delete a `.diff` file to reject that change. Edit a `.md` file to change the pull request: its first `# ` line is the title, the rest is the body.
+3. `--open <folder>` opens the pull requests of the changes you kept. It runs no agent and no scan, needs only `AIMEKO_TOKEN` and `GH_TOKEN`, and applies the same skips as a full run (existing fixer pull request, private repository without access). Each diff is applied to the current default branch; one that no longer applies is dropped and named in the summary. Then it writes back and sends the Telegram summary.
 
 ## Per lead
 
