@@ -1,0 +1,7 @@
+# Used by deploy.sh (gcloud builds submit --ignore-file). Uploads only what the two images need.
+**/node_modules/
+**/.git/
+.git
+.claude/
+health/dist/
+health/coverage/
