@@ -1,8 +1,47 @@
 export const MIN_COMMITS = 20;
 export const MAX_PUSH_AGE_DAYS = 30;
-const HOSTED_SUFFIXES = ['lovable.app', 'vercel.app', 'netlify.app'];
+/** Free hosting and preview subdomains: a homepage on one of these is not read as a live product. */
+export const HOSTED_SUFFIXES = [
+  'github.io',
+  'gitlab.io',
+  'vercel.app',
+  'lovable.app',
+  'lovableproject.com',
+  'netlify.app',
+  'pages.dev',
+  'workers.dev',
+  'web.app',
+  'firebaseapp.com',
+  'onrender.com',
+  'replit.app',
+  'replit.dev',
+  'repl.co',
+  'bolt.host',
+  'stackblitz.io',
+  'herokuapp.com',
+  'fly.dev',
+  'railway.app',
+  'glitch.me',
+  'surge.sh',
+  'amplifyapp.com',
+  'azurestaticapps.net',
+  'framer.app',
+  'framer.website',
+  'webflow.io',
+  'wixsite.com',
+  'carrd.co',
+];
 
-/** Homepage on a custom domain: a valid http(s) URL whose host is not a free-tier hosting subdomain. */
+const PRIVATE_TLDS = ['local', 'localhost', 'internal', 'lan', 'home', 'test', 'invalid', 'example'];
+
+/** A public DNS name: not an IP literal, not localhost or a private-use TLD. Guards every fetch of a homepage. */
+export function isPublicHost(host: string): boolean {
+  const h = host.toLowerCase().replace(/\.$/, '');
+  if (!h.includes('.') || h.includes(':') || /^[\d.]+$/.test(h)) return false;
+  return !PRIVATE_TLDS.includes(h.split('.').pop() ?? '');
+}
+
+/** Homepage on a custom domain: a valid http(s) URL on a public host that is not a free-tier hosting subdomain. */
 export function hasCustomDomain(homepage: string | null | undefined): boolean {
   if (!homepage) return false;
   let url: URL;
@@ -12,7 +51,7 @@ export function hasCustomDomain(homepage: string | null | undefined): boolean {
     return false;
   }
   const host = url.hostname.toLowerCase();
-  if (!host.includes('.')) return false;
+  if (!isPublicHost(host)) return false;
   return !HOSTED_SUFFIXES.some((s) => host === s || host.endsWith(`.${s}`));
 }
 
@@ -37,4 +76,15 @@ export function hasPaymentsOrAuth(packageJsons: string[], paths: string[]): bool
     if (names.some((n) => DEP_PATTERNS.some((re) => re.test(n)))) return true;
   }
   return paths.some((p) => p.split('/').some((segment) => /^pricing(\.[a-z]+)?$/i.test(segment)));
+}
+
+/** The template word opens or closes the name (`vite-react-template`, `boilerplate-app`), not `resume-template-builder`. */
+const TEMPLATE_NAME = /^(template|boilerplate|starter|scaffold)([-_.]|$)|(^|[-_.])(template|boilerplate|starter|starter-kit|scaffold)$/i;
+const TEMPLATE_DESCRIPTION = /\b(boilerplate|starter (kit|template)|template (repo|repository|project))\b/i;
+
+/** A boilerplate or template repo: GitHub's template flag, a template name, or a description that says so. */
+export function isTemplateRepo(repo: { name: string; isTemplate?: boolean; description?: string | null }): boolean {
+  if (repo.isTemplate) return true;
+  const name = repo.name.split('/').pop() ?? repo.name;
+  return TEMPLATE_NAME.test(name) || TEMPLATE_DESCRIPTION.test(repo.description ?? '');
 }

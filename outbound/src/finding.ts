@@ -1,5 +1,6 @@
 import { buildScares } from '../../health/src/report/scares.js';
 import type { RunFile } from '../../health/src/run/schema.js';
+import type { ClassifyDep } from './deps.js';
 
 /** 1 is the most severe. Matches the app's `severityRank` (ordered ascending). */
 export type SeverityRank = 1 | 2 | 3 | 4;
@@ -21,24 +22,62 @@ const records = (value: unknown): Record<string, unknown>[] =>
 const str = (value: unknown): string | null => (typeof value === 'string' && value !== '' ? value : null);
 const num = (value: unknown): number | null => (typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : null);
 
-/**
- * The scare that would have been shown for each business finding, in `buildScares` order. The scare text is the
- * risk sentence. `buildScares` caps its list, so a finding that fell past the cap never ranks a lead on its own.
- */
 const SERVICE_ROLE = /read and change all the data in your Supabase/;
 const COMMITTED_SECRET = /use a secret committed in/;
-const DEPENDENCY = /publicly known security holes/;
 const HISTORY = /still readable in your git history/;
 
+/** Same sentence as the health report's install/build scare. */
+export const BUILD_FAILS_SENTENCE = "A clean copy of this code doesn't install or build.";
+
+/** Advisory severities worth an email. Moderate and low ones are not acted on. */
+export const OUTREACH_SEVERITIES = ['critical', 'high'];
+
+export type Outreach = { finding: Finding } | { skip: string };
+
+interface Advisory {
+  name: string;
+  version: string | null;
+  severity: string;
+}
+
+/** Critical or high advisories in packages the lockfiles confirm ship to production, worst first. */
+export function productionAdvisories(run: RunFile, classify: ClassifyDep): { kept: Advisory[]; skip: string | null } {
+  const raw = records((run.reportOnly?.productionDependencyVulnerabilities as { advisories?: unknown } | undefined)?.advisories);
+  const all: Advisory[] = raw.flatMap((a) => {
+    const name = str(a.name);
+    return name === null ? [] : [{ name, version: str(a.version), severity: str(a.severity) ?? 'moderate' }];
+  });
+  const severe = all.filter((a) => OUTREACH_SEVERITIES.includes(a.severity));
+  const kept = severe
+    .filter((a) => classify(a.name) === 'production')
+    .sort((a, b) => (SEVERITY_ORDER[b.severity] ?? 0) - (SEVERITY_ORDER[a.severity] ?? 0));
+  if (kept.length > 0 || all.length === 0) return { kept, skip: null };
+  if (severe.length === 0) return { kept, skip: 'only moderate or low dependency advisories' };
+  const dev = severe.filter((a) => classify(a.name) === 'dev');
+  if (dev.length === severe.length) return { kept, skip: `only dev-only dependency advisories (${[...new Set(dev.map((a) => a.name))].slice(0, 3).join(', ')})` };
+  return { kept, skip: 'high advisories only in packages not confirmed as production dependencies' };
+}
+
+/** The 6.1 level of a full run: `install_fails`, `build_fails` or null. */
+function buildFailure(run: RunFile): 'install_fails' | 'build_fails' | null {
+  const p = run.parameters.find((x) => x.id === '6.1');
+  if (!p || p.status !== 'measured') return null;
+  const levels = [...(p.raw?.kind === 'level' ? [p.raw.level] : []), ...(p.units ?? []).flatMap((u) => (u.raw.kind === 'level' ? [u.raw.level] : []))];
+  if (levels.includes('install_fails')) return 'install_fails';
+  if (levels.includes('build_fails')) return 'build_fails';
+  return null;
+}
+
 /**
- * The top business finding of a scan, or null when no ranking finding fires. Only committed secrets (5.4) and known
- * advisories in production dependencies (5.1) count; the other scares are not business findings. File and line come
- * from the structured run values, never from the scare text. The secret itself is never read: p5-4 does not keep it.
+ * The top finding of a scan when it is worth an email, else the reason to skip the lead. In rank order: a committed
+ * Supabase service_role key, another committed secret, a critical or high advisory in a production dependency (the
+ * lockfiles decide what ships; dev tooling never counts), a secret still in git history, a failing install or build on
+ * the default branch. File and line come from the structured run values, never from the scare text. The secret itself is
+ * never read: p5-4 does not keep it.
  */
-export function topFinding(run: RunFile): Finding | null {
+export function outreachFinding(run: RunFile, classify: ClassifyDep): Outreach {
   const scares = buildScares(run);
   const only = run.reportOnly ?? {};
-
   const tree = records(only.secretsInTree);
   const scare = (re: RegExp): string | undefined => scares.find((s) => re.test(s));
 
@@ -46,12 +85,14 @@ export function topFinding(run: RunFile): Finding | null {
   if (serviceRoleScare) {
     const hit = tree.find((f) => f.supabaseRole === 'service_role');
     return {
-      severityRank: 1,
-      findingParam: '5.4',
-      findingFile: str(hit?.file),
-      findingLine: num(hit?.line),
-      findingDetail: 'Supabase service_role key committed',
-      riskSentence: serviceRoleScare,
+      finding: {
+        severityRank: 1,
+        findingParam: '5.4',
+        findingFile: str(hit?.file),
+        findingLine: num(hit?.line),
+        findingDetail: 'Supabase service_role key committed',
+        riskSentence: serviceRoleScare,
+      },
     };
   }
 
@@ -59,28 +100,31 @@ export function topFinding(run: RunFile): Finding | null {
   if (secretScare) {
     const hit = tree.find((f) => f.supabaseRole !== 'service_role' && f.supabaseRole !== 'anon');
     return {
-      severityRank: 2,
-      findingParam: '5.4',
-      findingFile: str(hit?.file),
-      findingLine: num(hit?.line),
-      findingDetail: str(hit?.ruleId) === null ? 'Secret committed' : `Secret committed (${str(hit?.ruleId)})`,
-      riskSentence: secretScare,
+      finding: {
+        severityRank: 2,
+        findingParam: '5.4',
+        findingFile: str(hit?.file),
+        findingLine: num(hit?.line),
+        findingDetail: str(hit?.ruleId) === null ? 'Secret committed' : `Secret committed (${str(hit?.ruleId)})`,
+        riskSentence: secretScare,
+      },
     };
   }
 
-  const dependencyScare = scare(DEPENDENCY);
-  if (dependencyScare) {
-    const advisories = records((only.productionDependencyVulnerabilities as { advisories?: unknown } | undefined)?.advisories);
-    const worst = [...advisories].sort((a, b) => (SEVERITY_ORDER[str(b.severity) ?? ''] ?? 0) - (SEVERITY_ORDER[str(a.severity) ?? ''] ?? 0))[0];
-    const name = str(worst?.name);
-    const version = str(worst?.version);
+  const advisories = productionAdvisories(run, classify);
+  const worst = advisories.kept[0];
+  if (worst) {
+    const n = advisories.kept.length;
+    const label = `${worst.name}${worst.version === null ? '' : ` ${worst.version}`}`;
     return {
-      severityRank: 3,
-      findingParam: '5.1',
-      findingFile: null,
-      findingLine: null,
-      findingDetail: name === null ? 'Production dependency advisories' : `${name}${version === null ? '' : ` ${version}`}`,
-      riskSentence: dependencyScare,
+      finding: {
+        severityRank: 3,
+        findingParam: '5.1',
+        findingFile: null,
+        findingLine: null,
+        findingDetail: label,
+        riskSentence: `Your live app runs on dependencies with publicly known security holes (${n} ${n === 1 ? 'critical or high advisory' : 'critical or high advisories'}, the worst in ${label}).`,
+      },
     };
   }
 
@@ -90,16 +134,32 @@ export function topFinding(run: RunFile): Finding | null {
     const history = records((only.secretsInHistory as { findings?: unknown } | undefined)?.findings);
     const gone = history.find((f) => !inTree.has(`${str(f.file)}\0${str(f.ruleId)}`));
     return {
-      severityRank: 4,
-      findingParam: '5.4',
-      findingFile: str(gone?.file),
-      findingLine: num(gone?.line),
-      findingDetail: 'Secret removed from the code but still in git history',
-      riskSentence: historyScare,
+      finding: {
+        severityRank: 4,
+        findingParam: '5.4',
+        findingFile: str(gone?.file),
+        findingLine: num(gone?.line),
+        findingDetail: 'Secret removed from the code but still in git history',
+        riskSentence: historyScare,
+      },
     };
   }
 
-  return null;
+  const failure = buildFailure(run);
+  if (failure) {
+    return {
+      finding: {
+        severityRank: 4,
+        findingParam: '6.1',
+        findingFile: null,
+        findingLine: null,
+        findingDetail: failure === 'install_fails' ? 'Install fails on a clean copy of the default branch' : 'Build fails on a clean copy of the default branch',
+        riskSentence: BUILD_FAILS_SENTENCE,
+      },
+    };
+  }
+
+  return { skip: advisories.skip ?? 'no outreach-worthy finding' };
 }
 
 /** What the lead row stores of a run (step 6 aggregate): scores and statuses only, no paths, no repo name. */

@@ -1,13 +1,16 @@
 import { parseArgs } from 'node:util';
 import { DEFAULT_API_BASE, listLeadNames, loadToken, postLead, type LeadPayload } from './api.js';
-import { hasCustomDomain, hasPaymentsOrAuth, MIN_COMMITS, pushedRecently, MAX_PUSH_AGE_DAYS } from './filter.js';
-import { runSummary, topFinding } from './finding.js';
-import { DEFAULT_SIGNALS, discover, ghApi, hasMoreCommits, ownerContact, readRepoFiles, type Candidate, type Signal } from './github.js';
+import { loadDepClassifier } from './deps.js';
+import { hasPaymentsOrAuth, MIN_COMMITS, pushedRecently, MAX_PUSH_AGE_DAYS } from './filter.js';
+import { outreachFinding, runSummary } from './finding.js';
+import { DEFAULT_SIGNALS, discover, ghApi, hasMoreCommits, readRepoFiles, type Candidate, type Signal } from './github.js';
+import { enrichContact, homepageUrl, pageFetcher, probeHomepage } from './homepage.js';
+import { notLiveProduct, SkipTally } from './qualify.js';
 import { outboundPackageCache, scanRepo } from './scan.js';
 
 const USAGE = `Usage: npm --prefix outbound run find -- [--limit 10] [--signals lovable,v0,bolt] [--max-scans 60] [--dry-run]
 
-Finds public AI-built GitHub repos with a live product and a serious finding, skips repos already in the lead queue, scans the rest (static layer first, then a full run for those with a ranking finding, every step in the health:1.0 image) and POSTs each lead to the app. Nothing is sent to anyone. Needs gh logged in, Docker with health:1.0 built, and AIMEKO_TOKEN (env or ~/ServerRoot/.env.agents). LEADS_API_BASE overrides ${DEFAULT_API_BASE}.`;
+Finds public AI-built GitHub repos with a live product and an outreach-worthy finding (a committed secret, a critical or high advisory in a production dependency, a failing install or build), skips repos already in the lead queue, scans the rest (static layer first, then a full run for those with such a finding or a users signal on the homepage, every step in the health:1.0 image) and POSTs each lead to the app. Skip reasons are counted in the run summary. Nothing is sent to anyone. Needs gh logged in, Docker with health:1.0 built, and AIMEKO_TOKEN (env or ~/ServerRoot/.env.agents). LEADS_API_BASE overrides ${DEFAULT_API_BASE}.`;
 
 const SIGNALS: Record<string, Signal> = { lovable: 'LOVABLE', v0: 'V0', bolt: 'BOLT', replit: 'REPLIT' };
 
@@ -21,7 +24,8 @@ function log(message: string): void {
 }
 
 async function qualify(candidate: Candidate, now: Date): Promise<string | null> {
-  if (!hasCustomDomain(candidate.homepage)) return 'no custom-domain homepage';
+  const notLive = notLiveProduct(candidate.homepage, { name: candidate.fullName, description: candidate.description, isTemplate: candidate.isTemplate });
+  if (notLive) return notLive;
   if (!pushedRecently(candidate.pushedAt, now)) return `not pushed in ${MAX_PUSH_AGE_DAYS} days`;
   if (!(await hasMoreCommits(ghApi, candidate.fullName, MIN_COMMITS))) return `${MIN_COMMITS} commits or fewer`;
   const files = await readRepoFiles(ghApi, candidate.fullName);
@@ -75,51 +79,73 @@ async function main(): Promise<number> {
   log(`${candidates.length} candidates from ${signals.join(', ')}`);
 
   const leads: Lead[] = [];
+  const skipped = new SkipTally();
+  const skip = (name: string, reason: string): void => {
+    skipped.add(reason);
+    log(`skip ${name}: ${reason}`);
+  };
+  const fetchPage = pageFetcher();
   let scans = 0;
   for (const candidate of candidates) {
     if (leads.length >= limit || scans >= maxScans) break;
     if (queued.has(candidate.fullName)) {
-      log(`skip ${candidate.fullName}: already in leads`);
+      skip(candidate.fullName, 'already in leads');
       continue;
     }
     const reason = await qualify(candidate, now);
     if (reason) {
-      log(`skip ${candidate.fullName}: ${reason}`);
+      skip(candidate.fullName, reason);
       continue;
     }
+    const homepage = homepageUrl(candidate.homepage ?? '');
+    const probe = await probeHomepage(homepage, fetchPage);
+    if (!probe.loads) {
+      skip(candidate.fullName, 'homepage does not load');
+      continue;
+    }
+    const classify = await loadDepClassifier(ghApi, candidate.fullName);
     scans++;
     try {
+      let previewSkip = '';
       const { full: run } = await scanRepo(candidate.fullName, asOf, (preview) => {
-        const ranked = topFinding(preview) !== null;
-        log(ranked ? `full scan ${candidate.fullName}` : `skip ${candidate.fullName}: no ranking finding in preview`);
-        return ranked;
+        const outreach = outreachFinding(preview, classify);
+        // A failing install or build only shows in the full run, so a homepage with users signs earns one too.
+        const go = 'finding' in outreach || probe.usersSignals.length > 0;
+        if (go) log(`full scan ${candidate.fullName}`);
+        else previewSkip = outreach.skip;
+        return go;
       });
-      if (!run) continue;
-      const finding = topFinding(run);
-      if (!finding || !run.health || !candidate.homepage) {
-        log(`skip ${candidate.fullName}: no ranking finding after the full scan`);
+      if (!run) {
+        skip(candidate.fullName, `no users signal, preview: ${previewSkip}`);
         continue;
       }
-      const contact = await ownerContact(ghApi, candidate.owner);
+      const outreach = outreachFinding(run, classify);
+      if ('skip' in outreach || !run.health) {
+        skip(candidate.fullName, 'skip' in outreach ? outreach.skip : 'no health score');
+        continue;
+      }
+      const contact = await enrichContact(ghApi, candidate.owner, probe, fetchPage);
       leads.push({
         candidate,
         payload: {
           repoFullName: candidate.fullName,
           repoUrl: candidate.url,
-          homepage: /^https?:\/\//i.test(candidate.homepage) ? candidate.homepage : `https://${candidate.homepage}`,
+          homepage,
           owner: candidate.owner,
           signal: candidate.signal,
           lastPushAt: candidate.pushedAt,
           health: Math.round(run.health.displayed),
           band: run.health.band,
-          ...finding,
+          ...outreach.finding,
           ...contact,
+          hasUsersSignal: probe.usersSignals.length > 0,
+          usersSignals: probe.usersSignals,
           run: runSummary(run, candidate.signal),
         },
       });
-      log(`lead ${candidate.fullName}: rank ${finding.severityRank}`);
+      log(`lead ${candidate.fullName}: rank ${outreach.finding.severityRank}${contact.contactSource ? `, email from ${contact.contactSource}` : ', no email'}`);
     } catch (error) {
-      log(`skip ${candidate.fullName}: scan failed (${error instanceof Error ? error.message : String(error)})`);
+      skip(candidate.fullName, `scan failed (${error instanceof Error ? error.message : String(error)})`);
     }
   }
 
@@ -141,6 +167,7 @@ async function main(): Promise<number> {
     console.log(`${i + 1}. ${payload.repoFullName}  ${payload.homepage}  [${payload.findingParam}] ${where}`);
   }
   log(`${leads.length} qualifying leads of ${scans} scans${values['dry-run'] ? ' (dry run, nothing posted)' : ''}${leads.length < limit ? `, fewer than the ${limit} asked for` : ''}`);
+  if (skipped.total > 0) log(`${skipped.total} skipped:\n${skipped.lines().join('\n')}`);
   return failures > 0 ? 3 : 0;
 }
 

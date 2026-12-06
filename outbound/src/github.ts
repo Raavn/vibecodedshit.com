@@ -13,6 +13,8 @@ export interface Candidate {
   owner: string;
   pushedAt: string;
   signal: Signal;
+  description: string | null;
+  isTemplate: boolean;
 }
 
 /** Runs `gh api` with the given arguments and returns stdout. Injected so tests never touch the network. */
@@ -34,6 +36,8 @@ interface RepoItem {
   archived: boolean;
   private: boolean;
   owner: { login: string };
+  description?: string | null;
+  is_template?: boolean;
 }
 
 function toCandidate(item: RepoItem, signal: Signal): Candidate | null {
@@ -45,6 +49,8 @@ function toCandidate(item: RepoItem, signal: Signal): Candidate | null {
     owner: item.owner.login,
     pushedAt: item.pushed_at,
     signal,
+    description: item.description ?? null,
+    isTemplate: item.is_template === true,
   };
 }
 
@@ -145,5 +151,23 @@ export async function ownerContact(gh: Gh, owner: string): Promise<OwnerContact>
     return { contactEmail: clean(user.email), contactBlog: clean(user.blog), contactTwitter: clean(user.twitter_username) };
   } catch {
     return { contactEmail: null, contactBlog: null, contactTwitter: null };
+  }
+}
+
+export interface RepoInfo {
+  name: string;
+  description: string | null;
+  isTemplate: boolean;
+  archived: boolean;
+}
+
+/** The public repo record, or null when it is gone or private. */
+export async function repoInfo(gh: Gh, fullName: string): Promise<RepoInfo | null> {
+  try {
+    const item = JSON.parse(await gh([`repos/${fullName}`])) as RepoItem;
+    if (item.private) return null;
+    return { name: item.full_name, description: item.description ?? null, isTemplate: item.is_template === true, archived: item.archived };
+  } catch {
+    return null;
   }
 }
