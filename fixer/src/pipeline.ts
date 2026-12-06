@@ -72,14 +72,15 @@ export async function externalSymlinks(repo: string): Promise<string[]> {
   });
 }
 
-function identity(): Record<string, string> {
+/** Commit author and committer for every fixer commit. */
+export function identity(): Record<string, string> {
   const name = process.env.FIXER_GIT_NAME?.trim() || 'vibecodedshit fixer';
   const email = process.env.FIXER_GIT_EMAIL?.trim() || 'fixer@users.noreply.github.com';
   return { GIT_AUTHOR_NAME: name, GIT_AUTHOR_EMAIL: email, GIT_COMMITTER_NAME: name, GIT_COMMITTER_EMAIL: email };
 }
 
 /** Whether any secret value of the fixer appears in the change. Such a change is never committed. */
-function leaksSecret(diff: string): boolean {
+export function leaksSecret(diff: string): boolean {
   return secretValues().some((v) => diff.includes(v));
 }
 
@@ -154,7 +155,7 @@ async function attempt(a: Attempt, ws: Workspace, deps: LeadDeps): Promise<Chang
   change.costUsd = run.costUsd;
 
   await git(repo, ['add', '-A']);
-  const diff = await git(repo, ['diff', '--cached', base]);
+  const diff = await git(repo, ['diff', '--cached', '--binary', base]);
   if (diff.trim() === '') {
     change.gate.reasons.push(run.stopped ? `agent stopped (${run.stopped}) with no change` : 'agent made no change');
     return change;
@@ -296,12 +297,17 @@ export function writebackFor(report: LeadReport): FixWriteback {
   };
 }
 
+/** The file name, without extension, of a change's diff and PR body in a dry-run folder. */
+export function changeFileName(branch: string): string {
+  return branch.replace(/[^A-Za-z0-9._-]/g, '_');
+}
+
 /** Dry run: diffs, PR bodies and the report under `<dryRunDir>/<lead>-<time>/`, outside the repository. */
 export async function writeDryRun(report: LeadReport, rootDir: string): Promise<string> {
   const dir = path.join(rootDir, `${report.leadId}-${new Date().toISOString().replace(/[:.]/g, '-')}`);
   await mkdir(dir, { recursive: true });
   for (const change of report.shipped) {
-    const name = change.branch.replace(/[^A-Za-z0-9._-]/g, '_');
+    const name = changeFileName(change.branch);
     await writeFile(path.join(dir, `${name}.diff`), change.diff ?? '');
     await writeFile(path.join(dir, `${name}.md`), `# ${prTitle(change)}\n\n${change.prBody ?? ''}\n`);
   }
