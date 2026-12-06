@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { hasCustomDomain, hasPaymentsOrAuth, pushedRecently } from './filter.js';
+import { hasCustomDomain, hasPaymentsOrAuth, isPublicHost, pushedRecently } from './filter.js';
 
 describe('hasCustomDomain', () => {
   it('accepts a custom domain', () => {
@@ -37,5 +37,20 @@ describe('hasPaymentsOrAuth', () => {
   });
   it('rejects a plain app', () => {
     expect(hasPaymentsOrAuth([JSON.stringify({ dependencies: { react: '19' } })], ['src/App.tsx', 'src/pricing-table.ts'])).toBe(false);
+  });
+});
+
+describe('isPublicHost', () => {
+  it('accepts public names and rejects IPs, localhost and private TLDs', () => {
+    expect(isPublicHost('acme.io')).toBe(true);
+    expect(isPublicHost('127.0.0.1')).toBe(false);
+    expect(isPublicHost('[::1]')).toBe(false);
+    expect(isPublicHost('localhost')).toBe(false);
+    expect(isPublicHost('box.local')).toBe(false);
+    expect(isPublicHost('api.internal')).toBe(false);
+  });
+  it('makes hasCustomDomain reject GitHub Pages and IP homepages', () => {
+    expect(hasCustomDomain('https://me.github.io/app')).toBe(false);
+    expect(hasCustomDomain('http://192.168.1.10')).toBe(false);
   });
 });

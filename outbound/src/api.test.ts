@@ -2,7 +2,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { listLeadNames, loadToken, postLead, type LeadPayload } from './api.js';
+import { listLeadNames, listLeads, loadToken, patchLead, postLead, RouteMissingError, storedToPayload, type LeadPayload, type StoredLead } from './api.js';
 
 describe('loadToken', () => {
   it('prefers the environment', () => {
@@ -47,5 +47,37 @@ describe('listLeadNames', () => {
   });
   it('throws on a non-2xx answer', async () => {
     await expect(listLeadNames('t', 'http://x', (async () => new Response('no', { status: 401 })) as unknown as typeof fetch)).rejects.toThrow('401');
+  });
+});
+
+describe('listLeads and patchLead', () => {
+  it('lists one status', async () => {
+    let url = '';
+    const leads = await listLeads('t', 'http://x/', 'NEW', (async (u: string) => {
+      url = u;
+      return Response.json({ leads: [{ id: '1' }] });
+    }) as unknown as typeof fetch);
+    expect(url).toBe('http://x/api/ai/leads?limit=500&status=NEW');
+    expect(leads).toHaveLength(1);
+  });
+  it('PATCHes /api/ai/leads/<id> with the token', async () => {
+    let seen: { url: string; init: RequestInit } | undefined;
+    await patchLead('cabc', { status: 'SKIPPED', skipReason: 'r' }, 't', 'http://x', (async (url: string, init: RequestInit) => {
+      seen = { url, init };
+      return Response.json({ lead: {} });
+    }) as unknown as typeof fetch);
+    expect(seen?.url).toBe('http://x/api/ai/leads/cabc');
+    expect(seen?.init.method).toBe('PATCH');
+    expect(JSON.parse(String(seen?.init.body))).toEqual({ status: 'SKIPPED', skipReason: 'r' });
+  });
+  it('tells a missing PATCH route (405) apart from other errors', async () => {
+    await expect(patchLead('c', {}, 't', 'http://x', (async () => new Response('', { status: 405 })) as unknown as typeof fetch)).rejects.toBeInstanceOf(RouteMissingError);
+    await expect(patchLead('c', {}, 't', 'http://x', (async () => new Response('bad', { status: 400 })) as unknown as typeof fetch)).rejects.not.toBeInstanceOf(RouteMissingError);
+  });
+  it('turns a stored lead back into a POST body without id or status', () => {
+    const body = storedToPayload({ id: 'c', status: 'NEW', repoFullName: 'a/b', contactEmail: null } as StoredLead);
+    expect(body).not.toHaveProperty('id');
+    expect(body).not.toHaveProperty('status');
+    expect(body.repoFullName).toBe('a/b');
   });
 });

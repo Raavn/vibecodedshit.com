@@ -13,6 +13,7 @@
     "test": "vitest run",
     "verify": "npm run typecheck && npm run lint && npm run test",
     "find": "tsx src/cli.ts",
+    "requalify": "tsx src/requalify.ts",
     "own": "tsx src/own.ts"
   },
   "devDependencies": {
