@@ -1,0 +1,27 @@
+# Builds health:1.0 from health/docker, then the fixer image on top of it, and pushes both to Artifact Registry.
+# Submitted from the repository root by fixer/deploy.sh.
+substitutions:
+  _REGION: europe-west1
+  _REPO: vcs
+  _TAG: latest
+steps:
+  - name: gcr.io/cloud-builders/docker
+    env: [DOCKER_BUILDKIT=1]
+    args: [build, -t, '${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/health:1.0', -f, health/docker/Dockerfile, health/docker]
+  - name: gcr.io/cloud-builders/docker
+    env: [DOCKER_BUILDKIT=1]
+    args:
+      - build
+      - --build-arg
+      - HEALTH_IMAGE=${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/health:1.0
+      - -t
+      - ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/fixer:${_TAG}
+      - -f
+      - fixer/Dockerfile
+      - .
+images:
+  - ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/health:1.0
+  - ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/fixer:${_TAG}
+options:
+  machineType: E2_HIGHCPU_8
+timeout: 3600s
