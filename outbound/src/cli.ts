@@ -6,6 +6,7 @@ import { outreachFinding, runSummary } from './finding.js';
 import { DEFAULT_SIGNALS, discover, ghApi, hasMoreCommits, readRepoFiles, type Candidate, type Signal } from './github.js';
 import { enrichContact, homepageUrl, pageFetcher, probeHomepage } from './homepage.js';
 import { notLiveProduct, SkipTally } from './qualify.js';
+import { leadReportHtml } from './report.js';
 import { outboundPackageCache, scanRepo } from './scan.js';
 
 const USAGE = `Usage: npm --prefix outbound run find -- [--limit 10] [--signals lovable,v0,bolt] [--max-scans 60] [--dry-run]
@@ -141,6 +142,7 @@ async function main(): Promise<number> {
           hasUsersSignal: probe.usersSignals.length > 0,
           usersSignals: probe.usersSignals,
           run: runSummary(run, candidate.signal),
+          reportHtml: leadReportHtml(run),
         },
       });
       log(`lead ${candidate.fullName}: rank ${outreach.finding.severityRank}${contact.contactSource ? `, email from ${contact.contactSource}` : ', no email'}`);
