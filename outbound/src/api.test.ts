@@ -29,6 +29,14 @@ describe('postLead', () => {
     expect(seen?.url).toBe('http://localhost:3000/api/ai/leads');
     expect((seen?.init.headers as Record<string, string>)['x-ai-token']).toBe('t');
   });
+  it('sends reportHtml in the body', async () => {
+    let body = '';
+    await postLead({ ...lead, reportHtml: '<html></html>' }, 't', 'http://x', (async (_url: string, init: RequestInit) => {
+      body = String(init.body);
+      return new Response('{}', { status: 200 });
+    }) as unknown as typeof fetch);
+    expect(JSON.parse(body).reportHtml).toBe('<html></html>');
+  });
   it('throws on a non-2xx answer', async () => {
     await expect(postLead(lead, 't', 'http://x', (async () => new Response('bad', { status: 400 })) as unknown as typeof fetch)).rejects.toThrow('400');
   });

@@ -20,6 +20,8 @@ export interface LeadPayload extends Finding, Contact {
   hasUsersSignal: boolean;
   usersSignals: UsersSignal[];
   run: Record<string, unknown>;
+  /** Self-contained HTML scan report; the app stores it on the lead for the admin view. */
+  reportHtml?: string;
 }
 
 /** AIMEKO_TOKEN from the environment, else from ~/ServerRoot/.env.agents. Never printed. */
